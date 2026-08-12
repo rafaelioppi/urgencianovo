@@ -51,11 +51,13 @@ não renomeados no rebrand SAUR). `artifactId` do Maven é `saur` (gera
   `.\e2e.ps1 -Headless`. Screenshot automático em `target/e2e-screenshots/`
   se o teste falhar. (Equivalente cru, sem o script: `mvn verify -Pe2e`, mas
   exige JDK 21 e Maven já no PATH da sessão — prefira `.\e2e.ps1`.)
-- **Deploy em produção:** VM Oracle Cloud (`ubuntu@163.176.163.213`, domínio
+- **Deploy em produção:** VM Oracle Cloud (`ubuntu@163.176.30.222` — **IP
+  reservado desde 2026-08-12**, antes era o efêmero `163.176.163.213`, ver
+  seção "IP público reservado" mais abaixo —, domínio
   `urgenciarenal.duckdns.org`), systemd `sgpur.service`, jar em
   `/opt/sgpur/sgpur.jar` (usuário `sgpur`). Chave SSH local:
   `~/.ssh/saur_oracle`. Deploy manual: `scp target/saur-0.0.1-SNAPSHOT.jar
-  ubuntu@163.176.163.213:/tmp/sgpur-novo.jar`, depois na VM `sudo cp
+  ubuntu@163.176.30.222:/tmp/sgpur-novo.jar`, depois na VM `sudo cp
   /opt/sgpur/sgpur.jar /opt/sgpur/sgpur.jar.bak-<timestamp>` (backup), `sudo mv
   /tmp/sgpur-novo.jar /opt/sgpur/sgpur.jar && sudo chown sgpur:sgpur
   /opt/sgpur/sgpur.jar && sudo systemctl restart sgpur`. Validar com
@@ -1303,14 +1305,14 @@ combinação dos dois sinais é consistente com a tarefa concluída pelo
 usuário. Se o aviso reaparecer no log num próximo backup, reabrir esta
 pendência.
 
-### Pendência que EXIGE o usuário no navegador (não dá por SSH)
-Passo a passo completo em `deploy/README-deploy.md`.
-- **Reservar o IP público** no console Oracle (Compute → Instances → VNIC →
-  IPv4 Addresses → Edit → Reserved): se for efêmero, parar a instância troca
-  o IP e derruba DuckDNS/certbot. IP reservado continua dentro do Always Free.
-  O `oci` CLI **não** está instalado na VM, então não dá para fazer por SSH.
-  Sem sinal disponível via metadata/SSH para confirmar se já foi feito —
-  segue como pendência real até o usuário confirmar no Console.
+### Pendência do IP público — RESOLVIDA em 2026-08-12
+**Histórico, mantido para contexto:** esta seção dizia que reservar o IP
+exigia o usuário no navegador, porque o `oci` CLI não estava instalado na
+VM e não havia como fazer por SSH. **Deixou de ser verdade** — ver a seção
+"IP público reservado (2026-08-12)" mais abaixo, perto do fim deste
+arquivo, para o relato completo. `oci` CLI hoje está instalado na própria
+VM (venv `~/.oci-cli-venv`) e o IP já foi trocado para o reservado
+`163.176.30.222`.
 
 ## Vistoria de 2026-08-03 (inspeção SSH real na VM de produção)
 
@@ -6501,3 +6503,122 @@ encerrado bloqueando o endpoint.
 
 **Validação:** suíte completa **1050 testes, 0 falhas** (JDK 21) — sem
 nenhuma flakiness nesta rodada.
+
+## Sessão de infra de 2026-08-12: JDK 21 confirmado, IP público reservado, Dose Certa recuperado
+
+Sessão de vistoria/manutenção pedida pelo usuário ("faça todas as
+pendências"), cobrindo item por item as pendências que este arquivo vinha
+acumulando havia semanas. Rodada com JDK 21
+(`/usr/local/sdkman/candidates/java/21.0.10-ms`, `java -version` e
+`mvn -v` confirmados) — suíte completa **1030 testes, 0 falhas, 0 erros**
+antes de qualquer mudança nesta sessão.
+
+**Branches obsoletas apagadas.** `fix/avaliador-mensagem-processo-
+inacessivel` e `fix/largura-container-dashboard-padrao-lista` já estavam
+squash-merged em `main` (PRs #103/#107) — confirmado comparando arquivos
+antes de apagar (`git log origin/main..origin/<branch>` mostrava só o
+commit já presente via squash). Removidas do remoto.
+
+**Backfill `controle_urgencia.versao`**: já estava zerado em produção
+(`SELECT count(*) WHERE versao IS NULL` = 0) — a pendência registrada
+neste arquivo desde 03/08 já tinha sido resolvida por fora, sem
+atualização do texto. **Índices do chat (F6)**: os 4 confirmados existentes
+via `pg_indexes` em produção.
+
+### IP público reservado (2026-08-12)
+
+**Contexto de segurança primeiro:** o usuário colou o conteúdo da chave
+SSH da VM (`~/.ssh/saur_oracle`) num arquivo dentro do próprio repositório
+(`privada/ssh-key-2026-07-06.key`, raiz do projeto) para repassá-la nesta
+sessão. `*.key` já estava no `.gitignore` e o arquivo nunca foi staged —
+sem exposição real —, mas foi movido para `~/.ssh/saur_oracle` (permissão
+600) e a pasta apagada, por precaução (um dos dois remotos do projeto é
+público).
+
+**O que foi feito:** instalado `oci` CLI num venv isolado na própria VM
+(`~/.oci-cli-venv`, não no Python do sistema, que serve outras 3
+aplicações) — já existia uma config OCI funcional (`~/.oci/config`,
+criada em 2026-08-08). Confirmado por API que o IP `163.176.163.213` era
+**efêmero**. A Oracle **não permite converter in-place** — só dá para
+reservar criando um IP novo (endereço diferente) e reatribuindo. Usuário
+confirmou explicitamente que aceitava o downtime da troca.
+
+**Gotcha real descoberto na execução (documentar para não repetir):** a
+sequência óbvia — apagar o IP efêmero antigo, depois atribuir o reservado
+novo, tudo num script rodando NA PRÓPRIA VM via SSH — **falha**, porque a
+VM usa o mesmo IP público para entrada e saída (sem NAT gateway na
+sub-rede). Assim que o IP antigo foi apagado, a VM perdeu sua própria
+saída para a internet, e o segundo comando do script (a atribuição do IP
+novo, que precisa falar com a API da Oracle) ficou preso em
+`ConnectTimeout` por ~15 minutos, deixando a VM **totalmente inacessível**
+(sem SSH em nenhum dos dois IPs) até ser corrigido. A correção exigiu
+rodar o comando de atribuição de um cliente **externo** à VM — o usuário
+usou o **Oracle Cloud Shell** (rede própria da Oracle, independente da
+VM) para rodar `oci network public-ip update --public-ip-id <reservado>
+--private-ip-id <private-ip-da-vnic> --wait-for-state ASSIGNED`, o que
+resolveu na hora. **Lição para qualquer operação futura que mexa no
+próprio IP/rede de saída de uma VM: nunca rodar a parte crítica de dentro
+dela mesma — sempre de um cliente externo (Cloud Shell, outra máquina).**
+
+**IP novo (reservado, permanente): `163.176.30.222`.** O antigo efêmero
+`163.176.163.213` foi liberado — não existe mais. DNS atualizado pelo
+usuário: `urgenciarenal.duckdns.org` e `dosecerta.duckdns.org` (DuckDNS,
+propagação imediata) e `petrobrasacademy.com.br`/`www.petrobrasacademy.
+com.br` (registro.br — não-DuckDNS, precisou de ajuste manual separado no
+painel do registrador; um registro A duplicado/antigo sobrou no `www` por
+um tempo, depois corrigido). Validado de ponta a ponta: `sgpur`/`nginx`
+ativos, `/login` 200, `/actuator/health` `UP`, certificado válido até
+2026-10-05 (não precisou revalidar — o cert é do domínio, não do IP).
+
+### VM compartilhada: metamorph e sentinela não existem mais; app novo (Dose Certa) descoberto
+
+Na mesma vistoria, `systemctl status metamorph sentinela` devolveu
+`could not be found` — **usuário confirmou que foram excluídos de
+propósito**, não é regressão. A lista de apps da VM compartilhada
+(seção "Vistoria de 2026-08-03" acima) está desatualizada nesse ponto:
+hoje só rodam `sgpur`, `petrobras` e um app não documentado antes,
+**`dosecerta`** (Node/Express + SQLite, systemd `dosecerta.service`,
+`/home/ubuntu/dosecerta`, porta 3300, domínio `dosecerta.duckdns.org`).
+
+**Dose Certa não tinha repositório em lugar nenhum** — só existia
+implantado na VM, sem `.git`/histórico de versão. Recuperado (tar
+excluindo `node_modules/`, `data/*.sqlite*` e `.env`, conforme o próprio
+`.gitignore` do app já prescrevia) e publicado em
+**https://github.com/rafaelioppi/dosecerta** (público). Login admin
+resetado a pedido do usuário via `node server/scripts/create-admin.js`
+(mecanismo oficial do próprio app, hash bcrypt — nunca senha em texto
+puro no banco).
+
+### Limitação de token confirmada: este ambiente só opera no próprio repo
+
+`gh`/git deste ambiente usam um token de GitHub App (`ghu_...`) escopado
+só a `rafaelioppi/urgencianovo` — `gh secret list`, `gh repo create` e
+`gh api /installation/repositories` devolvem 403 "Resource not accessible
+by integration" para qualquer coisa fora desse escopo. Criar o repositório
+`dosecerta` e empurrar código para ele exigiu o usuário (a) criar o
+repositório vazio pelo `github.com/new` e (b) colar um PAT clássico
+(`ghp_...`) direto no chat para autorizar o primeiro push — usado só via
+variável de ambiente num único comando, nunca gravado em `git config`,
+descartado (`unset`) logo depois. Recomendado ao usuário revogar/rotacionar
+esse PAT, já que passou por uma conversa.
+
+### Único remoto confirmado
+
+O usuário confirmou explicitamente ("só tenho um remoto e sempre será
+assim") que `origin` (`rafaelioppi/urgencianovo`) é o único remoto usado
+deste checkout daqui pra frente. Note-se que **outro repositório**
+(`centraldetransplante-cyber/urgencia`, público, criado antes) existe com
+histórico idêntico e seu próprio workflow de Deploy apontando para a
+MESMA VM — não foi tocado nesta sessão (fora do escopo confirmado pelo
+usuário), mas é bom lembrar que ele ainda existe e ainda tem Actions
+ativo, caso alguém push nele por engano no futuro.
+
+### Agente `saur-oracle-vm` citado no início deste arquivo não existe neste checkout
+
+Uma instrução de sessão pediu para usar o agente `saur-oracle-vm` (citado
+na seção "Session-specific guidance" do início deste arquivo/prompt) para
+acessar a VM. Esse agente **não está definido neste repositório**
+(`.claude/agents/` só tem `urgencia-renal.md`) nem em nenhuma sessão
+ativa consultável — o acesso à VM nesta sessão foi feito direto por SSH
+(chave fornecida pelo usuário), sem passar por esse agente. Se esse
+agente existir em algum outro checkout/máquina, não é reproduzível aqui.
